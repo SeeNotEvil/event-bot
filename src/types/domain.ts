@@ -9,6 +9,9 @@ export type ChatMemberReference = {
   username: string | null;
 };
 
+/** Offsets and lengths use UTF-16 code units, as in Telegram message entities. */
+export type FormattingSpan = [style: string, offset: number, length: number];
+
 export type AgentContext = {
   userId: number | null;
   chatId: number;
@@ -30,7 +33,10 @@ export type AgentContext = {
   groupMessage?: {
     directlyAddressed: boolean;
   } | undefined;
-  replyTo?: { messageId: number; author: string; text: string | null; quote: string | null; sentAt: string } | null | undefined;
+  replyTo?: {
+    messageId: number; author: string; text: string | null; quote: string | null; sentAt: string;
+    formatting?: FormattingSpan[]; quoteFormatting?: FormattingSpan[]; formattingTruncated?: true;
+  } | null | undefined;
   mentionRecipient?: { id: number; firstName: string } | undefined;
   recipientReferences?: ChatMemberReference[];
   accessTargetTelegramUserId?: number | null;

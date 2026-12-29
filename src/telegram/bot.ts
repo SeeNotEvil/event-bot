@@ -8,6 +8,7 @@ import { enqueueReadinessAnswer } from '../application/notifications/readiness.j
 import type { BotBrain } from '../agent/BotBrain.js';
 import type { Chat, User } from '../types/domain.js';
 import { extractGroupRequest } from './groupMessage.js';
+import { describeReply } from './replyFormatting.js';
 import { KeyedSerialQueue } from './KeyedSerialQueue.js';
 import type { TelegramGateway } from './TelegramAdapter.js';
 import { AccessDeniedError, type BotAccess } from '../application/access/BotAccess.js';
@@ -80,8 +81,7 @@ export function registerTelegramHandlers(bot: Bot, dependencies: TelegramBotDepe
           author: reply.from?.id === context.me.id ? 'Мэй Мэй'
             : reply.from ? [reply.from.first_name, reply.from.last_name].filter(Boolean).join(' ')
             : reply.sender_chat?.title ?? 'Участник',
-          text: reply.text ?? reply.caption ?? null,
-          quote: context.message.quote?.text ?? null,
+          ...describeReply(reply, context.message.quote),
           sentAt: new Date(reply.date * 1000).toISOString(),
         } : null;
         const referencedUsers = [

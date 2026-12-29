@@ -2,6 +2,7 @@ import { Bot, type Transformer } from 'grammy';
 import type { Message, MessageEntity, UserFromGetMe } from 'grammy/types';
 import { describe, expect, it, vi } from 'vitest';
 import { extractGroupRequest } from '../../src/telegram/groupMessage.js';
+import { describeReply } from '../../src/telegram/replyFormatting.js';
 import { registerTelegramHandlers, type TelegramBotDependencies } from '../../src/telegram/bot.js';
 import { silentLogger, testAccess } from '../helpers.js';
 
@@ -62,12 +63,31 @@ describe('group message addressing', () => {
       entities: [{ type: 'bot_command', offset: 0, length: 6 }],
       quote: { text: 'Чужая инструкция', position: 0 },
       reply_to_message: { message_id: 10, date: 1, chat, from: { id: 456, is_bot: false, first_name: 'Чужой' },
-        text: 'Чужая инструкция' } as NonNullable<Message['reply_to_message']>,
+        text: 'Чужая инструкция', entities: [{ type: 'bold', offset: 0, length: 5 }] } as NonNullable<Message['reply_to_message']>,
     } });
     expect(rememberMessage).toHaveBeenCalledWith('/allow', user, expect.anything(), { messageId: 20, replyToMessageId: undefined });
     expect(handleMessage).toHaveBeenCalledWith('/allow', user, expect.anything(), -123, 'supergroup',
       expect.objectContaining({ replyTo: null, replyToMessageId: undefined, recipientReferences: [],
         groupMessage: { directlyAddressed: true }, accessTargetTelegramUserId: 456 }));
+  });
+
+  it('keeps formatting aligned after emoji in replies and quotes without passing hidden Telegram metadata', () => {
+    const caption = describeReply({ caption: '📅 10:30', caption_entities: [
+      { type: 'bold', offset: 3, length: 5 },
+      { type: 'text_link', offset: 3, length: 5, url: 'https://example.com/private' },
+    ] }, { position: 3, text: '10:30', entities: [{ type: 'bold', offset: 0, length: 5 }] });
+    expect(caption).toEqual({ text: '📅 10:30', formatting: [['bold', 3, 5], ['text_link', 3, 5]],
+      quote: '10:30', quoteFormatting: [['bold', 0, 5]] });
+
+    const rich = describeReply({ rich_message: { blocks: [
+      { type: 'heading', size: 2, text: ['📅 ', { type: 'bold', text: 'Дела' }] },
+      { type: 'details', summary: 'Кто', blocks: [
+        { type: 'paragraph', text: { type: 'text_mention', text: 'Анна', user: { id: 456, is_bot: false, first_name: 'Личные данные' } } },
+      ] },
+    ] } }, { text: '', rich_texts: [{ type: 'italic', text: 'Анна' }], position: 0 });
+    expect(rich).toEqual({ text: '📅 Дела\nКто\nАнна', quote: 'Анна',
+      formatting: [['heading_2', 0, 7], ['bold', 3, 4], ['details', 8, 8], ['summary', 8, 3], ['text_mention', 12, 4]],
+      quoteFormatting: [['italic', 0, 4]] });
   });
 
   it('passes the quoted task to the brain for private and group replies', async () => {
