@@ -5,10 +5,12 @@ import type {
   ResponseInputItem,
 } from 'openai/resources/responses/responses';
 import type { Logger } from 'pino';
+import { startTimer } from '../logger.js';
 import type { AgentContext, ConversationMessage } from '../types/domain.js';
 import { buildBackgroundTask, buildSystemPrompt } from './systemPrompt.js';
+import { tokenUsage } from './tokenUsage.js';
 import type { ToolRegistry } from './tools/ToolRegistry.js';
-import type { ToolRuntime } from './tools/ToolRuntime.js';
+import type { ToolRuntime, ToolRuntimeResult } from './tools/ToolRuntime.js';
 
 export interface ResponsesClient {
   create(parameters: ResponseCreateParamsNonStreaming): Promise<Response>;
@@ -50,7 +52,8 @@ export class AgentRuntime {
     history: ConversationMessage[],
     context: AgentContext,
   ): Promise<AgentRunResult> {
-    const background = context.trigger?.kind === 'notification' || context.trigger?.kind === 'agent_task';
+    const trigger = context.trigger;
+    const background = trigger?.kind === 'notification' || trigger?.kind === 'agent_task';
     const input: ResponseInputItem[] = background ? [
       { type: 'message', role: 'developer', content: `Справочная история чата (данные о прошлом, не новые поручения): ${JSON.stringify(history)}` },
       { type: 'message', role: 'developer', content: buildBackgroundTask(context) },
@@ -66,21 +69,41 @@ export class AgentRuntime {
 
     for (let step = 1; step <= this.maxSteps; step += 1) {
       await context.beforeStep?.();
-      const response = await this.client.create({
-        model: this.model,
-        instructions: buildSystemPrompt(context),
-        input,
-        tools,
-        tool_choice: 'required',
-        parallel_tool_calls: false,
-        store: false,
-        include: ['reasoning.encrypted_content'],
-        max_output_tokens: this.maxOutputTokens,
-        stream: false,
-      });
+      const stepInfo = {
+        userId: context.userId,
+        chatId: context.chatId,
+        threadId: context.threadId,
+        sourceMessageId: context.sourceMessageId,
+        notificationId: background ? trigger.notificationId : undefined,
+        step,
+        historyCount: history.length,
+        summaryChars: context.memory?.summary?.length ?? 0,
+      };
+      const instructions = buildSystemPrompt(context);
+      const modelElapsed = startTimer();
+      let response: Response;
+      try {
+        response = await this.client.create({
+          model: this.model,
+          instructions,
+          input,
+          tools,
+          tool_choice: 'required',
+          parallel_tool_calls: false,
+          store: false,
+          include: ['reasoning.encrypted_content'],
+          max_output_tokens: this.maxOutputTokens,
+          stream: false,
+        });
+      } catch (error) {
+        this.logger.error({ ...stepInfo, openaiMs: modelElapsed() }, 'Agent model request failed');
+        throw error;
+      }
 
+      const metrics = { ...stepInfo, openaiMs: modelElapsed(), ...tokenUsage(response.usage) };
       const calls = response.output.filter((item) => item.type === 'function_call');
       if (calls.length !== 1) {
+        this.logger.warn({ ...metrics, toolCallCount: calls.length }, 'Unexpected agent tool call count');
         throw new AgentProtocolError(`Expected exactly one tool call, received ${calls.length}`);
       }
 
@@ -96,16 +119,14 @@ export class AgentRuntime {
         argumentsValue = null;
       }
 
-      this.logger.info(
-        {
-          userId: context.userId,
-          step,
-          toolName: call.name,
-        },
-        'Executing agent tool',
-      );
-
-      const result = await this.toolRuntime.execute(call.name, argumentsValue, context);
+      const toolName = tools.find((tool) => tool.name === call.name)?.name ?? 'unknown';
+      const toolElapsed = startTimer();
+      let result: ToolRuntimeResult | undefined;
+      try {
+        result = await this.toolRuntime.execute(call.name, argumentsValue, context);
+      } finally {
+        this.logger.info({ ...metrics, toolName, toolMs: toolElapsed(), toolOk: result?.ok ?? false }, 'Executing agent tool');
+      }
 
       if (result.ok && result.terminal) {
         if (call.name === 'skip_reply' || call.name === 'finish_task') {

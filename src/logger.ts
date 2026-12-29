@@ -1,5 +1,10 @@
 import pino, { type Logger } from 'pino';
 
+export function startTimer(): () => number {
+  const startedAt = performance.now();
+  return () => Math.round((performance.now() - startedAt) * 10) / 10;
+}
+
 export function createLogger(level: string): Logger {
   return pino({
     level,

@@ -69,6 +69,7 @@ export function createSendMessageTool(database: Kysely<Database>, telegram: Tele
         || (recipient && !await access.isAllowed(recipient.id)))) throw new AccessDeniedError();
       const messageId = await telegram.sendText(context.telegramChatId, input.text, options);
       context.outgoingMessageId = messageId;
+      context.outgoingMessageSentAtMs = Date.now();
       if (trigger?.kind === 'notification' || trigger?.kind === 'agent_task') {
         const updated = await database.updateTable('notifications').set({ telegram_message_id: messageId })
           .where('id', '=', trigger.notificationId).where('status', '=', 'pending').executeTakeFirstOrThrow();

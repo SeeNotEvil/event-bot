@@ -128,6 +128,7 @@ export async function runNotificationWorker(): Promise<void> {
             });
             if (result.terminalTool === 'finish_task') return 'skipped';
             if (result.messageId === undefined) throw new Error('Agent did not deliver a notification');
+            if (result.sentAtMs !== undefined) return { sentAtMs: result.sentAtMs };
           },
         });
 

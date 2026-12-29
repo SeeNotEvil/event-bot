@@ -38,6 +38,7 @@ export type AgentContext = {
   beforeStep?: () => Promise<void>;
   beforeSend?: () => Promise<void>;
   outgoingMessageId?: number;
+  outgoingMessageSentAtMs?: number;
 };
 
 export type AgentTrigger =

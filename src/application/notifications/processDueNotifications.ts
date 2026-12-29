@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import type { Logger } from 'pino';
 import type { Database } from '../../db/types.js';
+import { startTimer } from '../../logger.js';
 import { formatDateForDatabase } from './time.js';
 import { StaleAgentTask } from '../StaleAgentTask.js';
 import { AccessDeniedError } from '../access/BotAccess.js';
@@ -43,6 +44,8 @@ type ClaimedNotification = DueNotification & {
   claimToken: string;
 };
 
+type NotificationOutcome = void | 'skipped' | { sentAtMs: number };
+
 export type ProcessDueNotificationsOptions = {
   now: Date;
   batchSize: number;
@@ -50,8 +53,8 @@ export type ProcessDueNotificationsOptions = {
   notificationIds?: number[];
   includeAgentTasks?: boolean;
   signal?: AbortSignal;
-  logger?: Pick<Logger, 'error'>;
-  run: (notification: DueNotification, guard: () => Promise<void>) => Promise<void | 'skipped'>;
+  logger?: Pick<Logger, 'error'> & Partial<Pick<Logger, 'info'>>;
+  run: (notification: DueNotification, guard: () => Promise<void>) => Promise<NotificationOutcome>;
 };
 
 export type ProcessDueNotificationsResult = {
@@ -338,7 +341,21 @@ export async function processDueNotifications(
     processedIds.push(notification.notificationId);
     result.claimed += 1;
 
-    let outcome: void | 'skipped';
+    const notificationElapsed = startTimer();
+    const scheduledAt = Date.parse(notification.scheduledFor);
+    // The batch cutoff can be much earlier than this individual claim.
+    const queueDelayMs = Math.max(0, Date.now() - scheduledAt);
+    const metrics = () => ({
+      notificationId: notification.notificationId,
+      kind: notification.kind,
+      chatId: notification.chatId,
+      eventId: notification.eventId,
+      scheduleId: notification.scheduleId,
+      queueDelayMs,
+      notificationMs: notificationElapsed(),
+    });
+    const logSkipped = () => options.logger?.info?.({ ...metrics(), status: 'skipped' }, 'Notification processed');
+    let outcome: NotificationOutcome;
     try {
       const guard = async () => {
         if (options.signal?.aborted) throw new Error('Worker is stopping');
@@ -351,17 +368,15 @@ export async function processDueNotifications(
         await database.updateTable('notifications').set({ status: 'cancelled', lock_token: null, locked_at: null })
           .where('id', '=', notification.notificationId).where('lock_token', '=', notification.claimToken).execute();
         result.skipped += 1;
+        logSkipped();
         continue;
       }
       options.logger?.error(
         {
+          ...metrics(),
+          status: 'failed',
           error,
-          notificationId: notification.notificationId,
-          kind: notification.kind,
-          chatId: notification.chatId,
           telegramChatId: notification.telegramChatId,
-          eventId: notification.eventId,
-          scheduleId: notification.scheduleId,
         },
         'Notification processing failed',
       );
@@ -370,11 +385,17 @@ export async function processDueNotifications(
       continue;
     }
 
-    const markedSent = await markNotificationSent(database, notification, new Date(), outcome === 'skipped' ? 'skipped' : 'sent');
+    const finishedAt = new Date();
+    const markedSent = await markNotificationSent(database, notification, finishedAt, outcome === 'skipped' ? 'skipped' : 'sent');
     if (markedSent && outcome !== 'skipped') {
       result.sent += 1;
+      const sentAtMs = outcome?.sentAtMs ?? finishedAt.getTime();
+      options.logger?.info?.({
+        ...metrics(), status: 'sent', deliveryDelayMs: Math.max(0, sentAtMs - scheduledAt),
+      }, 'Notification processed');
     } else {
       result.skipped += 1;
+      logSkipped();
     }
   }
 

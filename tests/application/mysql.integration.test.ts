@@ -1147,7 +1147,8 @@ describeWithMysql('MySQL application actions', () => {
         }),
       ).resolves.toMatchObject({ success: false, reason: 'NOT_FOUND_OR_NOT_PENDING' });
 
-      const notificationLogger = { error: vi.fn() };
+      const notificationLogger = { error: vi.fn(), info: vi.fn() };
+      const duration: unknown = expect.any(Number);
       const cancelledDelivery = vi.fn(async () => undefined);
       await expect(
         processDueNotifications(database, {
@@ -1173,6 +1174,12 @@ describeWithMysql('MySQL application actions', () => {
       ).resolves.toEqual({ claimed: 1, sent: 0, failed: 0, skipped: 1 });
       expect(cancelledDelivery).not.toHaveBeenCalled();
       expect(notificationLogger.error).not.toHaveBeenCalled();
+      expect(notificationLogger.info).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ status: 'skipped', notificationId: secondReminderResult.notification.id }),
+        'Notification processed',
+      );
+      expect(notificationLogger.info.mock.calls[0]?.[0]).not.toHaveProperty('deliveryDelayMs');
+      notificationLogger.info.mockClear();
 
       const reactivatedReminder = await createNotification(
         database,
@@ -1207,6 +1214,9 @@ describeWithMysql('MySQL application actions', () => {
       expect(notificationLogger.error).toHaveBeenCalledWith(
         {
           error: deliveryError,
+          status: 'failed',
+          notificationMs: duration,
+          queueDelayMs: duration,
           notificationId: firstReminderResult.notification.id,
           kind: 'reminder',
           chatId: firstChat.id,
@@ -1240,10 +1250,21 @@ describeWithMysql('MySQL application actions', () => {
           lockTimeoutMs: 60_000,
           notificationIds: [firstReminderResult.notification.id],
           logger: notificationLogger,
-          run: async (notification, guard) => { await guard(); await delivered(notification); },
+          run: async (notification, guard) => {
+            await guard();
+            await delivered(notification);
+            return { sentAtMs: Date.parse('2035-09-05T07:31:02.345Z') };
+          },
         }),
       ).resolves.toEqual({ claimed: 1, sent: 1, failed: 0, skipped: 0 });
       expect(notificationLogger.error).not.toHaveBeenCalled();
+      expect(notificationLogger.info).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          notificationId: firstReminderResult.notification.id, status: 'sent',
+          deliveryDelayMs: 1_862_345, notificationMs: duration,
+        }),
+        'Notification processed',
+      );
       expect(delivered).toHaveBeenCalledWith(
         expect.objectContaining({
           notificationId: firstReminderResult.notification.id,

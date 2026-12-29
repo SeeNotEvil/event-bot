@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon';
 import type { Kysely } from 'kysely';
 import type { Logger } from 'pino';
+import { startTimer } from '../logger.js';
 import { getRescheduleReplyContext } from '../application/notifications/readiness.js';
 import type { ThreadMemory, MessageMetadata } from '../application/memory/ThreadMemory.js';
 import type { MemoryContextBuilder } from '../application/memory/MemoryContextBuilder.js';
@@ -84,7 +85,7 @@ export class BotBrain {
       userPreferences: row.type === 'personal' ? memory.profile?.content ?? null : null, timezone, now, trigger, ...hooks,
     };
     const result = await this.run(JSON.stringify({ scheduled_event: trigger }), history, context);
-    return { ...result, messageId: context.outgoingMessageId };
+    return { ...result, messageId: context.outgoingMessageId, sentAtMs: context.outgoingMessageSentAtMs };
   }
 
   private async run(message: string, history: ConversationMessage[], context: AgentContext): Promise<AgentRunResult> {
@@ -93,7 +94,9 @@ export class BotBrain {
       await beforeStep?.();
       await this.access.requireAllowed(context.telegramUserId);
     };
+    const runElapsed = startTimer();
     const result = await this.runtime.run(message, history, context);
+    const agentRunMs = runElapsed();
     if (result.terminalTool === 'send_message') {
       try {
         await this.access.requireAllowed(context.telegramUserId);
@@ -105,7 +108,11 @@ export class BotBrain {
         this.logger.error({ error, chatId: context.chatId }, 'Failed to save agent reply in history');
       }
     }
-    this.logger.info({ userId: context.userId, chatId: context.chatId, steps: result.steps, terminalTool: result.terminalTool }, 'Agent run completed');
+    this.logger.info({
+      userId: context.userId, chatId: context.chatId, threadId: context.threadId, sourceMessageId: context.sourceMessageId,
+      notificationId: context.trigger && 'notificationId' in context.trigger ? context.trigger.notificationId : undefined,
+      steps: result.steps, terminalTool: result.terminalTool, agentRunMs,
+    }, 'Agent run completed');
     return result;
   }
 }

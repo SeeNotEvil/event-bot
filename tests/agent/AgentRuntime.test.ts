@@ -3,6 +3,7 @@ import type {
   ResponseCreateParamsNonStreaming,
   ResponseFunctionToolCall,
 } from 'openai/resources/responses/responses';
+import pino from 'pino';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
@@ -63,6 +64,45 @@ class ScriptedClient implements ResponsesClient {
 }
 
 describe('AgentRuntime', () => {
+  it('logs per-step usage without copying private input or model output into the log', async () => {
+    const lines: string[] = [];
+    const logger = pino({}, { write(line) { lines.push(line); } });
+    const registry = new ToolRegistry().register(createSkipReplyTool());
+    const client = new ScriptedClient([
+      response(toolCall('private-unknown-tool', 'first', { text: 'private-argument' })),
+      {
+        ...response(toolCall('skip_reply', 'second', {})),
+        usage: {
+          input_tokens: 120, input_tokens_details: { cached_tokens: 40, cache_write_tokens: 0 },
+          output_tokens: 9, output_tokens_details: { reasoning_tokens: 2 }, total_tokens: 129,
+        },
+      },
+    ]);
+    const runtime = new AgentRuntime(client, registry, new ToolRuntime(registry, logger, testAccess),
+      'gpt-5.4-mini', 16_384, 2, logger);
+    const empty = { memories: [], nextBeforeId: null };
+    const summary = 'private-summary';
+    await runtime.run('private-request', [{ role: 'user', content: 'private-history' }], {
+      ...context, chatType: 'group', groupMessage: { directlyAddressed: false },
+      memory: { namespace: { kind: 'chat', id: context.chatId }, profile: null, rules: empty, relevant: empty,
+        summary, summaryCursor: 1 },
+    });
+
+    expect(lines).toHaveLength(2);
+    expect(lines.join('')).not.toContain('private-');
+    const [first, second] = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(first).not.toHaveProperty('inputTokens');
+    expect(first?.toolOk).toBe(false);
+    for (const step of [first, second]) {
+      expect(step?.openaiMs).toBeGreaterThanOrEqual(0);
+      expect(step?.toolMs).toBeGreaterThanOrEqual(0);
+    }
+    expect(second).toMatchObject({
+      step: 2, toolOk: true, threadId: context.threadId, historyCount: 1, summaryChars: summary.length,
+      inputTokens: 120, cachedTokens: 40, outputTokens: 9, reasoningTokens: 2, totalTokens: 129,
+    });
+  });
+
   it('feeds tool results back and stops only at an interaction tool', async () => {
     const search = vi.fn(async () => ({ events: [] as unknown[] }));
     const send = vi.fn(async (_context: AgentContext, input: { text: string }) => ({
