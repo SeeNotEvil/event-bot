@@ -24,6 +24,7 @@ const environmentSchema = z
 
     OPENAI_API_KEY: z.string().min(1),
     OPENAI_MODEL: z.string().min(1).default('gpt-5.4-mini'),
+    OPENAI_CACHE_DIAGNOSTICS: z.stringbool().default(true),
     OPENAI_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
     OPENAI_MAX_OUTPUT_TOKENS: z.coerce
       .number()
@@ -95,6 +96,7 @@ export type AppConfig = {
   openai: {
     apiKey: string;
     model: string;
+    cacheDiagnostics: boolean;
     timeoutMs: number;
     maxOutputTokens: number;
   };
@@ -132,6 +134,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     openai: {
       apiKey: environment.OPENAI_API_KEY,
       model: environment.OPENAI_MODEL,
+      cacheDiagnostics: environment.OPENAI_CACHE_DIAGNOSTICS,
       timeoutMs: environment.OPENAI_TIMEOUT_MS,
       maxOutputTokens: environment.OPENAI_MAX_OUTPUT_TOKENS,
     },

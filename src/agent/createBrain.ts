@@ -53,6 +53,6 @@ export function createBrain(database: Kysely<Database>, telegram: TelegramGatewa
     .register(createSendMessageTool(database, telegram, access)).register(createSkipReplyTool());
   for (const tool of [...createMoodTools(database), ...createNoteTools(database), ...createSchedulerTools(database), ...createAccessTools(access)]) registry.register(tool as AnyTool);
   const runtime = new AgentRuntime(client, registry, new ToolRuntime(registry, logger, access),
-    config.openai.model, config.openai.maxOutputTokens, config.maxAgentSteps, logger);
+    config.openai.model, config.openai.maxOutputTokens, config.maxAgentSteps, logger, config.openai.cacheDiagnostics);
   return new BotBrain(database, runtime, threads, memoryBuilder, logger, access, clock);
 }

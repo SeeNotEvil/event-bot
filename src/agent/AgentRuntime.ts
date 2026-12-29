@@ -5,8 +5,10 @@ import type {
   ResponseInputItem,
 } from 'openai/resources/responses/responses';
 import type { Logger } from 'pino';
+import { isLiveRequest } from '../application/access/BotAccess.js';
 import { startTimer } from '../logger.js';
 import type { AgentContext, ConversationMessage } from '../types/domain.js';
+import { PromptCacheDiagnostics } from './PromptCacheDiagnostics.js';
 import { buildBackgroundTask, buildPromptContext, buildSystemPrompt, SYSTEM_INSTRUCTIONS } from './systemPrompt.js';
 import { tokenUsage } from './tokenUsage.js';
 import type { ToolRegistry } from './tools/ToolRegistry.js';
@@ -37,6 +39,8 @@ export class AgentStepLimitExceeded extends Error {
 }
 
 export class AgentRuntime {
+  private readonly cacheDiagnostics?: PromptCacheDiagnostics;
+
   public constructor(
     private readonly client: ResponsesClient,
     private readonly registry: ToolRegistry,
@@ -45,7 +49,10 @@ export class AgentRuntime {
     private readonly maxOutputTokens: number,
     private readonly maxSteps: number,
     private readonly logger: Logger,
-  ) {}
+    cacheDiagnostics = true,
+  ) {
+    if (cacheDiagnostics) this.cacheDiagnostics = new PromptCacheDiagnostics();
+  }
 
   private buildPrompt(
     context: AgentContext,
@@ -99,27 +106,35 @@ export class AgentRuntime {
         historyCount: history.length,
         summaryChars: context.memory?.summary?.length ?? 0,
       };
-      const prompt = this.buildPrompt(context, input);
+      const request: ResponseCreateParamsNonStreaming = {
+        model: this.model,
+        ...this.buildPrompt(context, input),
+        tools,
+        tool_choice: 'required',
+        parallel_tool_calls: false,
+        store: false,
+        include: ['reasoning.encrypted_content'],
+        max_output_tokens: this.maxOutputTokens,
+        stream: false,
+      };
       const modelElapsed = startTimer();
       let response: Response;
+      let cacheMetrics: Record<string, string | number | undefined> | undefined;
       try {
-        response = await this.client.create({
-          model: this.model,
-          ...prompt,
-          tools,
-          tool_choice: 'required',
-          parallel_tool_calls: false,
-          store: false,
-          include: ['reasoning.encrypted_content'],
-          max_output_tokens: this.maxOutputTokens,
-          stream: false,
-        });
+        if (step === 1 && this.cacheDiagnostics && request.prompt_cache_options
+          && context.sourceMessageId !== undefined && isLiveRequest(context)) {
+          const compared = await this.cacheDiagnostics.compare(this.client, request, context.threadId, context.sourceMessageId);
+          response = compared.response;
+          cacheMetrics = { model: response.model, toolCount: tools.length, ...compared.metrics };
+        } else {
+          response = await this.client.create(request);
+        }
       } catch (error) {
         this.logger.error({ ...stepInfo, openaiMs: modelElapsed() }, 'Agent model request failed');
         throw error;
       }
 
-      const metrics = { ...stepInfo, openaiMs: modelElapsed(), ...tokenUsage(response.usage) };
+      const metrics = { ...stepInfo, openaiMs: modelElapsed(), ...tokenUsage(response.usage), ...cacheMetrics };
       const calls = response.output.filter((item) => item.type === 'function_call');
       if (calls.length !== 1) {
         this.logger.warn({ ...metrics, toolCallCount: calls.length }, 'Unexpected agent tool call count');

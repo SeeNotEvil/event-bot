@@ -64,6 +64,47 @@ class ScriptedClient implements ResponsesClient {
 }
 
 describe('AgentRuntime', () => {
+  it('compares first steps across messages in the same thread without logging response IDs or diagnostic payloads', async () => {
+    const lines: string[] = [];
+    const logger = pino({}, { write(line) { lines.push(line); } });
+    const registry = new ToolRegistry().register(createSkipReplyTool());
+    const completed = (id: string, tool = 'skip_reply') => ({
+      ...response(toolCall(tool, id, {})), id, status: 'completed' as const,
+    });
+    const first = completed('private-first', 'unknown');
+    const miss = {
+      ...completed('private-next'),
+      prompt_cache_diagnostics: {
+        type: 'cache_miss', reason: 'tools_changed', comparison_reusable_tokens: 6400, cache_missed_tokens: 4200,
+        details: 'private-extra-data',
+      },
+    };
+    const client = new ScriptedClient([first, completed('private-second-step'), completed('private-other-thread'),
+      miss, completed('private-last')]);
+    const runtime = new AgentRuntime(client, registry, new ToolRuntime(registry, logger, testAccess),
+      'gpt-6.1-sol', 16_384, 2, logger);
+    const run = (threadId: number, sourceMessageId: number) => runtime.run('private-request', [], {
+      ...context, threadId, sourceMessageId, chatType: 'group', groupMessage: { directlyAddressed: false },
+    });
+    await run(11, 101);
+    await run(12, 102);
+    await run(11, 103);
+    await run(11, 104);
+
+    for (const request of client.requests.slice(0, 3)) {
+      expect(request.prompt_cache_options).not.toHaveProperty('comparison_response_id');
+    }
+    expect(client.requests[3]?.prompt_cache_options).toHaveProperty('comparison_response_id', first.id);
+    expect(client.requests[4]?.prompt_cache_options).toHaveProperty('comparison_response_id', miss.id);
+    expect(lines.join('')).not.toContain('private-');
+    const entries = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(entries[3]).toMatchObject({
+      sourceMessageId: 103, cacheComparedSourceMessageId: 101, cacheDiagnostic: 'cache_miss',
+      cacheMissReason: 'tools_changed', cacheReusableTokens: 6400, cacheMissedTokens: 4200,
+    });
+    expect(entries[4]).toMatchObject({ cacheDiagnostic: 'not_reported', cacheComparedSourceMessageId: 103 });
+  });
+
   it('logs per-step usage without copying private input or model output into the log', async () => {
     const lines: string[] = [];
     const logger = pino({}, { write(line) { lines.push(line); } });
