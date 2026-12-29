@@ -16,6 +16,7 @@ import { defineTool } from '../../src/agent/tools/Tool.js';
 import { ToolRegistry } from '../../src/agent/tools/ToolRegistry.js';
 import { ToolRuntime } from '../../src/agent/tools/ToolRuntime.js';
 import { createSkipReplyTool } from '../../src/agent/tools/skipReply.tool.js';
+import { createModelClient } from '../../src/agent/modelRequest.js';
 import { createSendRichMessageTool } from '../../src/agent/tools/sendMessage.tool.js';
 import type { Database } from '../../src/db/types.js';
 import type { TelegramRichGateway } from '../../src/telegram/TelegramAdapter.js';
@@ -68,6 +69,42 @@ class ScriptedClient implements ResponsesClient {
 }
 
 describe('AgentRuntime', () => {
+  it('warns once while a request is stuck and stops at the configured timeout without replaying the generation', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('private-transport-detail', 'AbortError')));
+    }));
+    try {
+      const lines: string[] = [];
+      const logger = pino({}, { write(line) { lines.push(line); } });
+      const registry = new ToolRegistry().register(createSkipReplyTool());
+      const { responses } = createModelClient({ model: 'gpt-6.1-sol', timeoutMs: 30_000, cacheDiagnostics: true,
+        apiKey: 'private-key', maxOutputTokens: 4096 });
+      const runtime = new AgentRuntime(responses, registry, new ToolRuntime(registry, logger, testAccess),
+        'gpt-6.1-sol', 4096, 2, logger);
+      const failure = expect(runtime.run('private-message', [], { ...context, sourceMessageId: 77 })).rejects.toMatchObject({
+        metrics: { reason: 'timeout', openaiAttempts: 1 }, step: 1,
+      });
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(lines).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lines).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(lines).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await failure;
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(lines.map((line) => JSON.parse(line) as unknown)).toMatchObject([
+        { level: 40, sourceMessageId: 77, step: 1, openaiAttempts: 1 },
+        { level: 50, sourceMessageId: 77, step: 1, reason: 'timeout', openaiAttempts: 1 },
+      ]);
+      expect(lines.join('')).not.toContain('private-');
+    } finally {
+      fetch.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('ends a run after one rich delivery and retains nested tasks and absolute times in plain history', async () => {
     const sendRichMessage = vi.fn<TelegramRichGateway['sendRichMessage']>().mockResolvedValue(71);
     const registry = new ToolRegistry().register(createSendRichMessageTool({} as Kysely<Database>,

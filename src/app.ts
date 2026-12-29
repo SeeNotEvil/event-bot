@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import { createServer, type Server } from 'node:http';
-import OpenAI from 'openai';
 import { Bot } from 'grammy';
 import { createBrain } from './agent/createBrain.js';
+import { createModelClient } from './agent/modelRequest.js';
 import { BotAccess } from './application/access/BotAccess.js';
 import { ensureChat } from './application/chats/ensureChat.js';
 import { ensureUser } from './application/users/ensureUser.js';
@@ -48,12 +48,7 @@ async function main(): Promise<void> {
   try {
     await migrateToLatest(database);
 
-    const openai = new OpenAI({
-      apiKey: config.openai.apiKey,
-      timeout: config.openai.timeoutMs,
-      maxRetries: 2,
-    });
-
+    const openai = createModelClient(config.openai);
     const brain = createBrain(database, telegram, openai.responses, config, logger);
 
     registerTelegramHandlers(bot, {
@@ -79,7 +74,7 @@ async function main(): Promise<void> {
     const httpApp = createHttpApp({ database, logger, webhook });
     server = createServer(httpApp);
     await listen(server, config.port);
-    logger.info({ port: config.port }, 'HTTP server started');
+    logger.info({ port: config.port, ...openai.startupFields }, 'HTTP server started');
 
     const shutdown = async (reason: NodeJS.Signals | 'POLLING_ERROR'): Promise<void> => {
       if (shuttingDown) {

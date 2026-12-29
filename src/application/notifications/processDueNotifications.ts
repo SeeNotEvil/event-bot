@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import type { Logger } from 'pino';
+import { ModelRequestError } from '../../agent/modelRequest.js';
 import type { Database } from '../../db/types.js';
 import { startTimer } from '../../logger.js';
 import { formatDateForDatabase } from './time.js';
@@ -375,7 +376,7 @@ export async function processDueNotifications(
         {
           ...metrics(),
           status: 'failed',
-          error,
+          ...(error instanceof ModelRequestError ? { reason: error.metrics.reason } : { error }),
           telegramChatId: notification.telegramChatId,
         },
         'Notification processing failed',

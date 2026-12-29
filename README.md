@@ -277,6 +277,14 @@ Scheduler принимает произвольные поручения аге�
 
 При технической ошибке tools Мэй Мэй может сообщить подтверждённые результаты и невыполненную часть. Успешные операции разных tools автоматически не откатываются. Если сама модель недоступна, код пишет ошибку в лог; фоновые задания остаются для повтора. Успех тестов с заглушкой модели подтверждает только протокол, а не понимание естественного языка настоящей моделью.
 
+### Таймаут и диагностика запросов
+
+`OPENAI_TIMEOUT_MS` задаёт таймаут одного запроса OpenAI в миллисекундах. Значение по умолчанию — `120000`. Если в окружении осталось `30000`, для двух минут установи `OPENAI_TIMEOUT_MS=120000` или убери переменную и перезапусти оба процесса. Фактические `model`, `openaiTimeoutMs` и `openaiMaxRetries` видны в строках `HTTP server started` и `Notification worker started`.
+
+У бота и воркера отключены [автоповторы SDK](https://github.com/openai/openai-node#retries), включая таймауты, сетевые ошибки, HTTP 429 и 5xx. При явном отказе API принять параметр сравнения кеша сохраняется один запрос без этого параметра. Повторная обработка фоновых заданий через очередь работает по прежним правилам.
+
+Если на шаге агента или при подготовке сводки ожидание OpenAI достигает 15 секунд, однократно появляется предупреждение `OpenAI request still pending`. Поле `openaiAttempts` показывает фактическое число вызовов на этом шаге. При ошибке запроса ищи `Agent model request failed` или `Thread summary failed`. В них сохраняются `reason` (например, `timeout`), `errorType`, `openaiAttempts` и доступный `httpStatus`. Текст ошибки API и содержимое запроса в эти логи не попадают.
+
 ### Размер контекста, расход токенов и время работы
 
 При `OPENAI_MODEL=gpt-6.1-sol` бот и воркер ставят одну [границу кеширования](https://developers.openai.com/api/docs/guides/prompt-caching) после постоянных инструкций Мэй Мэй. Время, данные чата, память, история и текущее поручение идут после неё. Автоматическое кеширование между шагами остаётся включённым (`implicit`), минимальный срок — 30 минут. Остальные модели получают инструкции в прежнем формате.
@@ -307,7 +315,7 @@ Scheduler принимает произвольные поручения аге�
 
 | Поле | Что измеряет |
 | --- | --- |
-| `openaiMs` | Время ожидания ответа OpenAI на одном шаге или при обновлении сводки, включая повторы клиента. При ошибке запроса агента смотри `Agent model request failed`. |
+| `openaiMs` | Время ожидания ответа OpenAI на одном шаге или при обновлении сводки. При ошибке запроса агента смотри `Agent model request failed`. |
 | `toolMs` | Время вызова инструмента вместе с проверками доступа. `toolOk` показывает, вернул ли инструмент успешный результат. |
 | `agentRunMs` | Весь цикл агента в `Agent run completed`, от запуска модели с готовым контекстом до завершения последнего инструмента. |
 | `summaryMs` | Полное время обновления сводки от начала выбора порции до записи результата или назначения повтора. Включает `openaiMs`. |
@@ -318,7 +326,7 @@ Scheduler принимает произвольные поручения аге�
 В `Notification processed` виден статус `sent` или `skipped`. В `Notification processing failed` видны замеры неудачной попытки. Например, при `queueDelayMs=12000` и `deliveryDelayMs=15000` напоминание ждало 12 секунд, а до подтверждения Telegram прошло ещё 3 секунды. Тексты переписки, сводок, аргументы и результаты инструментов в метрики не попадают.
 
 ```bash
-docker compose logs -f app | grep -E 'Executing agent tool|Agent (run completed|model request failed)|Thread summary (processed|failed)|Notification process|Unexpected agent tool call count'
+docker compose logs -f app | grep -E 'HTTP server started|Notification worker started|OpenAI request still pending|Executing agent tool|Agent (run completed|model request failed)|Thread summary (processed|failed)|Notification process|Unexpected agent tool call count'
 ```
 
 ## Хранение и worker

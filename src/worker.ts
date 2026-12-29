@@ -2,8 +2,8 @@ import 'dotenv/config';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Api } from 'grammy';
-import OpenAI from 'openai';
 import { createBrain } from './agent/createBrain.js';
+import { createModelClient } from './agent/modelRequest.js';
 import { BotAccess } from './application/access/BotAccess.js';
 import { requireChatMember } from './application/chats/chatMembers.js';
 import { MysqlThreadMemory } from './application/memory/MysqlThreadMemory.js';
@@ -44,11 +44,7 @@ export async function runNotificationWorker(): Promise<void> {
   const telegram = new TelegramAdapter(new Api(config.telegram.token, {
     timeoutSeconds: requestTimeoutMs / 1000,
   }));
-  const openai = new OpenAI({
-    apiKey: config.openai.apiKey,
-    timeout: config.openai.timeoutMs,
-    maxRetries: 0,
-  });
+  const openai = createModelClient(config.openai);
   const brain = createBrain(database, telegram, openai.responses, config, logger);
   const access = new BotAccess(database, config.telegram.ownerId);
   const scheduler = new Scheduler(database, access);
@@ -75,6 +71,7 @@ export async function runNotificationWorker(): Promise<void> {
       {
         pollIntervalMs: config.notificationWorker.pollIntervalMs,
         batchSize: config.notificationWorker.batchSize,
+        ...openai.startupFields,
       },
       'Notification worker started',
     );
