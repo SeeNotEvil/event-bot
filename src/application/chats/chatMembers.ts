@@ -50,14 +50,14 @@ export async function searchChatMembers(database: Kysely<Database>, telegram: Te
   if (chat.type === 'personal') {
     users = users.where('id', '=', chat.user_id!);
   } else {
-    // Only identities observed in this chat; private profiles never enter the candidate list.
-    users = users.where((eb) => eb.or([
-      eb.exists(eb.selectFrom('conversation_messages').innerJoin('threads', 'threads.id', 'conversation_messages.thread_id')
-        .select('conversation_messages.id').whereRef('conversation_messages.user_id', '=', 'users.id').where('threads.chat_id', '=', chat.id)),
-      eb.exists(eb.selectFrom('events').select('events.id').where('events.chat_id', '=', chat.id)
-        .where((event) => event.or([event('events.user_id', '=', event.ref('users.id')),
-          event('events.reminder_recipient_user_id', '=', event.ref('users.id'))]))),
-    ]));
+    // Deduplicate identities observed in this chat before applying the page limit.
+    const knownMembers = database.selectFrom('conversation_messages')
+      .innerJoin('threads', 'threads.id', 'conversation_messages.thread_id')
+      .select('conversation_messages.user_id').where('threads.chat_id', '=', chat.id)
+      .union(database.selectFrom('events').select('user_id').where('chat_id', '=', chat.id))
+      .union(database.selectFrom('events').select('reminder_recipient_user_id as user_id')
+        .where('chat_id', '=', chat.id).where('reminder_recipient_user_id', 'is not', null));
+    users = users.innerJoin(knownMembers.as('members'), 'members.user_id', 'users.id');
   }
   const term = query?.trim().replace(/^@/, '').toLocaleLowerCase() ?? '';
   if (term) {

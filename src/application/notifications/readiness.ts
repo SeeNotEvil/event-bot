@@ -70,10 +70,11 @@ export async function getRescheduleReplyContext(
 ): Promise<AgentTrigger | undefined> {
   const response = await database.selectFrom('notifications').innerJoin('events', 'events.id', 'notifications.event_id')
     .select(['events.id', 'events.deadline_version'])
+    .where('notifications.chat_id', '=', chatId).where('notifications.telegram_message_id', '=', replyToMessageId)
     .where('events.chat_id', '=', chatId).where('events.status', '=', 'active')
     .whereRef('events.deadline_version', '=', 'notifications.deadline_version')
     .where('notifications.kind', '=', 'readiness_response').where('notifications.answer', '=', 0)
     .where('notifications.action_applied', '=', 1).where('notifications.status', '=', 'sent')
-    .where('notifications.telegram_message_id', '=', replyToMessageId).executeTakeFirst();
+    .limit(1).executeTakeFirst();
   return response ? { kind: 'reschedule_reply', eventId: Number(response.id), deadlineVersion: Number(response.deadline_version) } : undefined;
 }

@@ -44,8 +44,8 @@ export class BotAccess {
   }
 
   /** Summaries must be rebuilt when the owner or membership changes. */
-  public async summaryKey(): Promise<string> {
-    const rows = await this.database.selectFrom('bot_access').select('telegram_user_id').orderBy('telegram_user_id').execute();
+  public async summaryKey(database: Kysely<Database> = this.database): Promise<string> {
+    const rows = await database.selectFrom('bot_access').select('telegram_user_id').orderBy('telegram_user_id').execute();
     return createHash('sha256').update(JSON.stringify([this.ownerId, ...rows.map((row) => Number(row.telegram_user_id))])).digest('hex');
   }
 
@@ -87,13 +87,16 @@ export class BotAccess {
         const now = new Date();
         await transaction.updateTable('schedules').set({ enabled: 0, version: sql<number>`version + 1`, updated_at: now })
           .where('created_by_user_id', '=', user.id).where('enabled', '=', 1).execute();
-        await transaction.updateTable('notifications').set({ status: 'cancelled', version: sql<number>`version + 1`,
+        // Separate lookups let MySQL start with the creator or the matching events.
+        // The pending guard also prevents a second version bump when roles overlap.
+        const cancel = transaction.updateTable('notifications').set({ status: 'cancelled', version: sql<number>`version + 1`,
           lock_token: null, locked_at: null, retry_at: null, updated_at: now })
-          .where('status', '=', 'pending').where((eb) => eb.or([
-            eb('created_by_user_id', '=', user.id),
-            eb.exists(eb.selectFrom('events').select('id').whereRef('events.id', '=', 'notifications.event_id')
-              .where(sql<boolean>`coalesce(events.reminder_recipient_user_id, events.user_id) = ${user.id}`)),
-          ])).execute();
+          .where('status', '=', 'pending');
+        const events = transaction.selectFrom('events').select('id');
+        await cancel.where('created_by_user_id', '=', user.id).execute();
+        await cancel.where('event_id', 'in', events.where('reminder_recipient_user_id', '=', user.id)).execute();
+        await cancel.where('event_id', 'in', events.where('user_id', '=', user.id)
+          .where('reminder_recipient_user_id', 'is', null)).execute();
       }
       return { success: true, changed: Number(removed.numDeletedRows) === 1, reason: null };
     });

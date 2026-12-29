@@ -23,15 +23,25 @@ async function eventVersion(database: Kysely<Database>, chatId: number, eventId:
   return Number(event.deadline_version);
 }
 
-async function mapSchedule(database: Kysely<Database>, row: Selectable<SchedulesTable>) {
-  const next = await database.selectFrom('notifications').select('remind_at_utc')
-    .where('schedule_id', '=', Number(row.id)).where('schedule_version', '=', Number(row.version))
-    .where('status', '=', 'pending').orderBy('remind_at_utc').limit(1).executeTakeFirst();
+function mapSchedule(row: Selectable<SchedulesTable>, next?: string) {
   return { id: Number(row.id), eventId: row.event_id === null ? null : Number(row.event_id), kind: row.kind,
     instruction: agentTaskPayloadSchema.parse(decodeJson(row.payload)).instruction,
     recurrence: ruleOf(row), timezone: row.timezone, enabled: Boolean(row.enabled), version: Number(row.version),
     nextUnqueuedAt: row.next_run_at_utc === null ? null : formatUtcDateTimeInZone(row.next_run_at_utc, row.timezone),
-    nextNotificationAt: next ? formatUtcDateTimeInZone(next.remind_at_utc, row.timezone) : null };
+    nextNotificationAt: next ? formatUtcDateTimeInZone(next, row.timezone) : null };
+}
+
+async function loadSchedules(database: Kysely<Database>, rows: Selectable<SchedulesTable>[]) {
+  if (!rows.length) return [];
+  // Match each rule to its own version, including when a rule changes between reads.
+  const pending = await database.selectFrom('notifications')
+    .select(['schedule_id', database.fn.min('remind_at_utc').as('next_at')])
+    .where('status', '=', 'pending')
+    .where((eb) => eb(eb.refTuple('schedule_id', 'schedule_version'), 'in',
+      rows.map((row) => eb.tuple(row.id, row.version))))
+    .groupBy('schedule_id').execute();
+  const nextBySchedule = new Map(pending.map((item) => [Number(item.schedule_id), item.next_at]));
+  return rows.map((row) => mapSchedule(row, nextBySchedule.get(Number(row.id))));
 }
 
 export class Scheduler {
@@ -67,7 +77,7 @@ export class Scheduler {
       }).executeTakeFirstOrThrow();
       if (result.insertId === undefined) throw new Error('Database did not return a schedule ID');
       const row = await transaction.selectFrom('schedules').selectAll().where('id', '=', Number(result.insertId)).executeTakeFirstOrThrow();
-      return mapSchedule(transaction, row);
+      return mapSchedule(row);
     });
   }
 
@@ -80,7 +90,7 @@ export class Scheduler {
     if (input.beforeId !== null) query = query.where('id', '<', input.beforeId);
     const limit = input.limit ?? 50;
     const rows = await query.orderBy('id', 'desc').limit(limit + 1).execute();
-    const schedules = await Promise.all(rows.slice(0, limit).map((row) => mapSchedule(this.database, row)));
+    const schedules = await loadSchedules(this.database, rows.slice(0, limit));
     return { schedules, nextBeforeId: rows.length > limit ? schedules.at(-1)!.id : null };
   }
 
@@ -104,7 +114,10 @@ export class Scheduler {
       const row = await transaction.selectFrom('schedules').selectAll().where('id', '=', ref.scheduleId)
         .where('chat_id', '=', owner.chatId).where('created_by_user_id', '=', owner.userId).forUpdate().executeTakeFirst();
       if (!row) return { success: false, reason: 'NOT_FOUND' as const, schedule: null };
-      if (Number(row.version) !== ref.expectedVersion) return { success: false, reason: 'VERSION_CONFLICT' as const, schedule: await mapSchedule(transaction, row) };
+      if (Number(row.version) !== ref.expectedVersion) {
+        const [current] = await loadSchedules(transaction, [row]);
+        return { success: false, reason: 'VERSION_CONFLICT' as const, schedule: current! };
+      }
       if (input?.enabled) await eventVersion(transaction, owner.chatId, input.eventId);
       const version = Number(row.version) + 1;
       await transaction.updateTable('schedules').set({ enabled: Number(input?.enabled ?? false), version,
@@ -117,7 +130,7 @@ export class Scheduler {
       await transaction.updateTable('notifications').set({ status: 'cancelled', lock_token: null, locked_at: null, retry_at: null, updated_at: now })
         .where('schedule_id', '=', ref.scheduleId).where('status', '=', 'pending').execute();
       const updated = await transaction.selectFrom('schedules').selectAll().where('id', '=', ref.scheduleId).executeTakeFirstOrThrow();
-      return { success: true, reason: null, schedule: await mapSchedule(transaction, updated) };
+      return { success: true, reason: null, schedule: mapSchedule(updated) };
     });
   }
 

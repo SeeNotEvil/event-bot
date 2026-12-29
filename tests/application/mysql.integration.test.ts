@@ -127,6 +127,44 @@ describeWithMysql('MySQL application actions', () => {
     }
   });
 
+  it('cancels pending jobs once for a revoked creator or effective recipient', async () => {
+    const ownerId = Date.now() + 850_000;
+    const access = new BotAccess(database, ownerId);
+    const register = (id: number) => ensureUser(database, { telegramUserId: id, telegramChatId: null,
+      telegramUsername: null, firstName: 'Member', lastName: null, defaultTimezone: 'UTC' });
+    const owner = await register(ownerId);
+    const member = await register(ownerId + 1);
+    const chat = await ensureChat(database, { type: 'group', telegramChatId: -ownerId, title: 'Revocation', timezone: 'UTC' });
+    try {
+      await access.allow(ownerId, member.telegramUserId);
+      const task = { title: 'Task', description: null, dateFrom: null, dateTo: null, time: null };
+      const fallback = await createEvent(database, chat.id, member.id, task);
+      const assigned = await createEvent(database, chat.id, owner.id, task);
+      const reassigned = await createEvent(database, chat.id, member.id, task);
+      await database.updateTable('events').set({ reminder_recipient_user_id: member.id }).where('id', '=', assigned.id).execute();
+      await database.updateTable('events').set({ reminder_recipient_user_id: owner.id }).where('id', '=', reassigned.id).execute();
+
+      const scheduler = new Scheduler(database);
+      const queue = (userId: number, eventId: number) => scheduler.once({ userId, chatId: chat.id, timezone: 'UTC' },
+        new Date('2035-01-01T00:00:00Z'), { instruction: 'Reminder', eventId, remindAt: '2035-01-02T10:00' });
+      await queue(member.id, fallback.id); // Both creator and recipient.
+      await queue(owner.id, fallback.id);
+      await queue(owner.id, assigned.id);
+      await queue(owner.id, reassigned.id);
+      await access.deny(ownerId, member.telegramUserId);
+      const jobs = await database.selectFrom('notifications').select(['status', 'version'])
+        .where('chat_id', '=', chat.id).orderBy('id').execute();
+      expect(jobs).toEqual([
+        { status: 'cancelled', version: 2 }, { status: 'cancelled', version: 2 },
+        { status: 'cancelled', version: 2 }, { status: 'pending', version: 1 },
+      ]);
+    } finally {
+      await database.deleteFrom('bot_access').where('telegram_user_id', '=', member.telegramUserId).execute();
+      await database.deleteFrom('chats').where('id', '=', chat.id).execute();
+      await database.deleteFrom('users').where('id', 'in', [owner.id, member.id]).execute();
+    }
+  });
+
   it('filters legacy history and memories by author and invalidates summaries on revocation', async () => {
     const ownerId = Date.now() + 900_000;
     const access = new BotAccess(database, ownerId);
@@ -367,6 +405,10 @@ describeWithMysql('MySQL application actions', () => {
         { title: 'Связанная задача', description: null, dateFrom: '2026-10-10', dateTo: null, time: null });
       const linked = await scheduler.create(owner, now, { ...rule, eventId: event.id });
       await scheduler.replenish(now, 100);
+      const page = await scheduler.search(owner, { scheduleId: null, enabled: null, beforeId: null, limit: 2 });
+      expect(page.schedules.map((row) => [row.id, row.nextNotificationAt])).toEqual([
+        [linked.id, '2026-09-08T09:00'], [schedule.id, null],
+      ]);
       const moved = await rescheduleEvent(database, chat.id, chat.timezone, '2026-09-08T12:00:00+03:00',
         { eventId: event.id, dateFrom: '2026-10-11', dateTo: null, time: null, reminderTimes: null });
       expect(moved).toMatchObject({ success: true, event: { deadlineVersion: 2 } });
@@ -526,6 +568,31 @@ describeWithMysql('MySQL application actions', () => {
     } finally {
       await database.deleteFrom('chats').where('id', 'in', [group.id, other.id]).execute();
       await database.deleteFrom('users').where('id', 'in', [user.id, secondUser.id]).execute();
+    }
+  });
+
+  it('claims the next eligible summary when another transaction holds the oldest thread', async () => {
+    const unique = Date.now() + 45_000;
+    const threads = new MysqlThreadMemory(database);
+    const chatIds: number[] = [];
+    try {
+      const threadIds: number[] = [];
+      for (const id of [-unique, -unique - 1]) {
+        const chat = await ensureChat(database, { type: 'group', telegramChatId: id, title: 'Summary', timezone: 'UTC' });
+        chatIds.push(chat.id);
+        const thread = await threads.ensure(chat.id);
+        threadIds.push(thread.id);
+        await database.insertInto('conversation_messages').values(Array.from({ length: 12 }, () => ({
+          thread_id: thread.id, user_id: null, role: 'user' as const, content: 'Message',
+        }))).execute();
+      }
+      await database.transaction().execute(async (transaction) => {
+        await transaction.selectFrom('threads').select('id').where('id', '=', threadIds[0]!).forUpdate().executeTakeFirstOrThrow();
+        expect((await threads.claimSummary(2, 60_000))?.id).toBe(threadIds[1]);
+      });
+      expect((await threads.claimSummary(2, 60_000))?.id).toBe(threadIds[0]);
+    } finally {
+      if (chatIds.length) await database.deleteFrom('chats').where('id', 'in', chatIds).execute();
     }
   });
 
@@ -1851,6 +1918,8 @@ describeWithMysql('MySQL application actions', () => {
         reminderRecipientUserId: recipient.id, reminderRecipientName: 'Анна', recipientVersion: 2,
         dateFrom: event.dateFrom, dateTo: event.dateTo, time: event.time, deadlineVersion: event.deadlineVersion });
       expect(getChatMember).toHaveBeenLastCalledWith(-unique, recipient.telegramUserId);
+      const known = await searchChatMembers(database, telegram, { ...context, recipientReferences: [] }, null);
+      expect(known.members.map((member) => member.telegramUserId)).toEqual([recipient.telegramUserId, author.telegramUserId]);
       expect(Number((await database.selectFrom('events').select('user_id').where('id', '=', event.id).executeTakeFirstOrThrow()).user_id))
         .toBe(author.id);
       expect(Number((await database.selectFrom('users').select('telegram_chat_id').where('id', '=', recipient.id).executeTakeFirstOrThrow()).telegram_chat_id))

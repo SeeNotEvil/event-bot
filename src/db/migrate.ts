@@ -21,6 +21,7 @@ import * as botAccessMigration from './migrations/012_bot_access.js';
 import * as memorySubjectsMigration from './migrations/013_memory_subjects.js';
 import * as reviewedThreadMemoryMigration from './migrations/014_reviewed_thread_memory.js';
 import * as reviewedThreadMemoryCursorMigration from './migrations/015_reviewed_thread_memory_cursor.js';
+import * as queryIndexesMigration from './migrations/016_query_indexes.js';
 import type { Database } from './types.js';
 
 const migrationProvider: MigrationProvider = {
@@ -41,6 +42,7 @@ const migrationProvider: MigrationProvider = {
       '013_memory_subjects': memorySubjectsMigration,
       '014_reviewed_thread_memory': reviewedThreadMemoryMigration,
       '015_reviewed_thread_memory_cursor': reviewedThreadMemoryCursorMigration,
+      '016_query_indexes': queryIndexesMigration,
     }),
 };
 

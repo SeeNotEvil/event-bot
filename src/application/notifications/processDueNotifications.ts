@@ -90,6 +90,7 @@ async function claimDueNotification(
         join.onRef('personal_owner.id', '=', 'chats.user_id').on('chats.type', '=', 'personal'),
       )
       .leftJoin('memories as profile', (join) => join.onRef('profile.user_id', '=', 'personal_owner.id')
+        .onRef('profile.subject_scope_id', '=', 'personal_owner.id')
         .on('profile.namespace', '=', 'user').on('profile.memory_key', '=', 'profile'))
       .select([
         'notifications.id as notification_id',

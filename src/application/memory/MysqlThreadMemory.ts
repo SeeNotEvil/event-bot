@@ -68,20 +68,35 @@ export class MysqlThreadMemory implements ThreadMemory {
   }
 
   public async claimSummary(recentLimit: number, leaseMs: number): Promise<SummaryBatch | null> {
-    const accessKey = await this.access?.summaryKey();
-    const currentAccess = accessKey === undefined ? sql<boolean>`true`
-      : sql<boolean>`coalesce(threads.summary_access_key = ${accessKey}, false)`;
-    return this.database.transaction().execute(async (transaction) => {
-      const now = new Date();
-      const row = await transaction.selectFrom('threads').selectAll()
-        .where((eb) => eb.or([eb.not(currentAccess), eb('locked_at', 'is', null), eb('locked_at', '<', new Date(now.getTime() - leaseMs).toISOString().slice(0, 23).replace('T', ' '))]))
-        .where((eb) => eb.or([eb.not(currentAccess), eb('retry_at', 'is', null), eb('retry_at', '<=', now.toISOString().slice(0, 23).replace('T', ' '))]))
+    return this.database.transaction().setIsolationLevel('repeatable read').execute(async (transaction) => {
+      // Membership, eligibility and the batch must come from the same snapshot.
+      const accessKey = await this.access?.summaryKey(transaction);
+      const currentAccess = accessKey === undefined ? sql<boolean>`true`
+        : sql<boolean>`coalesce(threads.summary_access_key = ${accessKey}, false)`;
+      const now = Date.now();
+      const expired = new Date(now - leaseMs).toISOString().slice(0, 23).replace('T', ' ');
+      const due = new Date(now).toISOString().slice(0, 23).replace('T', ' ');
+      const available = transaction.selectFrom('threads')
+        .where((eb) => eb.or([eb.not(currentAccess), eb('locked_at', 'is', null), eb('locked_at', '<', expired)]))
+        .where((eb) => eb.or([eb.not(currentAccess), eb('retry_at', 'is', null), eb('retry_at', '<=', due)]));
+      const candidates = available.select(['id', 'summary_version', 'summary_cursor'])
         .where(sql<boolean>`exists (select 1 from conversation_messages m
           where m.thread_id = threads.id and m.id > (case when ${currentAccess} then threads.summary_cursor else 0 end)
           and ${this.access ? this.access.allowsUser(sql.ref('m.user_id')) : sql<boolean>`true`}
           order by m.id limit 1 offset ${recentLimit + SUMMARY_BATCH_SIZE - 1})`)
-        .orderBy('updated_at').orderBy('id').limit(1).forUpdate().skipLocked().executeTakeFirst();
-      if (!row) return null;
+        .orderBy('updated_at').orderBy('id').limit(1);
+
+      // A locking scan would also lock every idle thread. Recheck the lease and
+      // cursor by primary key, skipping candidates taken since the snapshot.
+      let row;
+      for (let offset = 0; !row; offset++) {
+        const candidate = await candidates.offset(offset).executeTakeFirst();
+        if (!candidate) return null;
+        row = await available.selectAll().where('id', '=', candidate.id)
+          .where('summary_version', '=', candidate.summary_version)
+          .where('summary_cursor', '=', candidate.summary_cursor)
+          .forUpdate().skipLocked().executeTakeFirst();
+      }
       const token = randomUUID();
       const sameAccess = accessKey === undefined || row.summary_access_key === accessKey;
       const summary = sameAccess ? row.summary : null;
@@ -92,7 +107,7 @@ export class MysqlThreadMemory implements ThreadMemory {
         .orderBy('id').limit(SUMMARY_BATCH_SIZE);
       if (this.access) query = query.where(this.access.allowsUser(sql.ref('conversation_messages.user_id')));
       const messages = await query.execute();
-      await transaction.updateTable('threads').set({ lock_token: token, locked_at: now,
+      await transaction.updateTable('threads').set({ lock_token: token, locked_at: new Date(),
         summary, summary_cursor: summaryCursor, summary_version: summaryVersion,
         summary_access_key: accessKey ?? row.summary_access_key, retry_at: null, last_error: null })
         .where('id', '=', row.id).execute();
