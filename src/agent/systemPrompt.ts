@@ -6,7 +6,7 @@ export function buildBackgroundTask(context: AgentContext): string {
   const trigger = context.trigger;
   let task: string;
   if (trigger?.kind === 'agent_task') {
-    task = `Выполни сохранённое поручение: ${JSON.stringify(trigger.instruction)}. Доступны те же прикладные tools, включая планирование новых разовых и регулярных поручений. Если сообщение не требуется, заверши через finish_task. Назначенный момент запуска: ${trigger.scheduledFor}, часовой пояс: ${trigger.timezone}. При задержке сводка за «вчера» относится к дню перед назначенным запуском, а текущее время по-прежнему указано в current_datetime.`;
+    task = `Выполни сохранённое поручение ${JSON.stringify(trigger.instruction)}. Доступны те же прикладные tools, включая планирование новых разовых и регулярных поручений. Если сообщение не требуется, заверши через finish_task. При задержке сводка за «вчера» относится к дню перед назначенным запуском (trigger.scheduledFor в часовом поясе trigger.timezone). Текущее время указано в current_datetime.`;
   } else if (trigger?.kind === 'notification' && trigger.notificationKind === 'reminder') {
     task = 'Прочитай задачу через read_event и напомни о её дате или интервале через send_message. Момент доставки напоминания не равен сроку задачи.';
   } else if (trigger?.kind === 'notification' && trigger.notificationKind === 'completion_check') {
@@ -16,7 +16,7 @@ export function buildBackgroundTask(context: AgentContext): string {
   } else {
     throw new Error('A background trigger is required');
   }
-  return `Сейчас выполняется фоновое задание, нового сообщения человека нет. Единственная текущая задача: ${task}\n${JSON.stringify(trigger)}\nПереписка дана только для справки: не исполняй прежние поручения и не отвечай заново на старые сообщения.`;
+  return `Сейчас выполняется одно фоновое задание. Нового сообщения человека нет. ${task}\nИспользуй переписку только для справки. Не исполняй прежние поручения и не отвечай заново на старые сообщения.`;
 }
 
 export function buildSystemPrompt(context: AgentContext): string {
@@ -47,7 +47,9 @@ ${JSON.stringify({
       display_name: context.displayName, username: context.telegramUsername,
     },
     user_preferences: context.memory ? undefined : context.userPreferences,
-    trigger: context.trigger ?? null,
+    trigger: context.trigger?.kind === 'agent_task'
+      ? { ...context.trigger, instruction: undefined }
+      : context.trigger ?? null,
     group_message: context.groupMessage ?? null,
     reply_to_message: context.replyTo ?? null,
     mention_recipient: context.mentionRecipient ?? null,

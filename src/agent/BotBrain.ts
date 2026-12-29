@@ -84,7 +84,8 @@ export class BotBrain {
       displayName: job ? [job.first_name, job.last_name].filter(Boolean).join(' ') : null, telegramUsername: job?.telegram_username ?? null,
       userPreferences: row.type === 'personal' ? memory.profile?.content ?? null : null, timezone, now, trigger, ...hooks,
     };
-    const result = await this.run(JSON.stringify({ scheduled_event: trigger }), history, context);
+    // Background runs have no user message. AgentRuntime builds the task from context.trigger.
+    const result = await this.run('', history, context);
     return { ...result, messageId: context.outgoingMessageId, sentAtMs: context.outgoingMessageSentAtMs };
   }
 
