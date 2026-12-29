@@ -19,7 +19,7 @@ export interface ResponsesClient {
 }
 
 export type AgentRunResult = (
-  | { terminalTool: 'send_message'; transcript: string }
+  | { terminalTool: 'send_message' | 'send_rich_message'; transcript: string }
   | { terminalTool: 'skip_reply'; transcript: null }
   | { terminalTool: 'finish_task'; transcript: null }
 ) & { steps: number };
@@ -166,7 +166,7 @@ export class AgentRuntime {
         if (call.name === 'skip_reply' || call.name === 'finish_task') {
           return { terminalTool: call.name, transcript: null, steps: step };
         }
-        if (call.name !== 'send_message') {
+        if (call.name !== 'send_message' && call.name !== 'send_rich_message') {
           throw new AgentProtocolError(`Unexpected terminal tool: ${call.name}`);
         }
 

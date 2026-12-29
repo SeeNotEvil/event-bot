@@ -12,7 +12,7 @@ import { createSearchEventsTool } from '../../src/agent/tools/searchEvents.tool.
 import { createSearchNotificationsTool } from '../../src/agent/tools/searchNotifications.tool.js';
 import { createRescheduleEventTool } from '../../src/agent/tools/rescheduleEvent.tool.js';
 import { createSearchScheduleTool } from '../../src/agent/tools/searchSchedule.tool.js';
-import { createSendMessageTool } from '../../src/agent/tools/sendMessage.tool.js';
+import { createSendMessageTool, createSendRichMessageTool } from '../../src/agent/tools/sendMessage.tool.js';
 import { createSearchChatMembersTool } from '../../src/agent/tools/reminderRecipient.tools.js';
 import { createSaveUserPreferencesTool } from '../../src/agent/tools/saveUserPreferences.tool.js';
 import { ToolRegistry } from '../../src/agent/tools/ToolRegistry.js';
@@ -294,6 +294,26 @@ describe('ToolRegistry and ToolRuntime', () => {
       { type: 'italic', offset: 17, length: 5 },
       { type: 'expandable_blockquote', offset: transcript.indexOf('Принести'), length: 13 },
     ] });
+  });
+
+  it('rejects forged rich mentions, hidden recipients and invalid layouts before delivery', async () => {
+    const telegram = { sendRichMessage: vi.fn(), getChatMember: vi.fn() };
+    const registry = new ToolRegistry().register(createSendRichMessageTool({} as Kysely<Database>, telegram));
+    const runtime = new ToolRuntime(registry, silentLogger, testAccess);
+    for (const block of [
+      { type: 'paragraph', text: [{ style: 'link', url: 'tg://user?id=456', text: 'Анна' }] },
+      { type: 'paragraph', text: [{ type: 'text_mention', text: 'Анна', user: { id: 456 } }] },
+      { type: 'table', headers: ['Когда', 'Что'], rows: [['Ужин']] },
+      { type: 'list', items: Array<string>(250).fill('Пункт') },
+    ]) {
+      expect(await runtime.execute('send_rich_message', { blocks: [block], mentionText: null, mentionTelegramUserId: null }, context))
+        .toMatchObject({ ok: false, output: { error: { code: 'INVALID_ARGUMENTS', retryable: true } } });
+    }
+    expect(await runtime.execute('send_rich_message', {
+      blocks: [{ type: 'details', summary: 'Срок', blocks: [{ type: 'paragraph', text: 'Анна' }] }],
+      mentionText: 'Анна', mentionTelegramUserId: null,
+    }, { ...context, chatType: 'group', mentionRecipient: { id: 456, firstName: 'Анна' } })).toMatchObject({ ok: false });
+    expect(telegram.sendRichMessage).not.toHaveBeenCalled();
   });
 
   it('rejects invalid formatting before sending and lets the agent correct the message', async () => {

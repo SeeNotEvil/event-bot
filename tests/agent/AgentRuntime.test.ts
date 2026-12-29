@@ -4,6 +4,7 @@ import type {
   ResponseFunctionToolCall,
 } from 'openai/resources/responses/responses';
 import pino from 'pino';
+import type { Kysely } from 'kysely';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
@@ -15,6 +16,9 @@ import { defineTool } from '../../src/agent/tools/Tool.js';
 import { ToolRegistry } from '../../src/agent/tools/ToolRegistry.js';
 import { ToolRuntime } from '../../src/agent/tools/ToolRuntime.js';
 import { createSkipReplyTool } from '../../src/agent/tools/skipReply.tool.js';
+import { createSendRichMessageTool } from '../../src/agent/tools/sendMessage.tool.js';
+import type { Database } from '../../src/db/types.js';
+import type { TelegramRichGateway } from '../../src/telegram/TelegramAdapter.js';
 import type { AgentContext } from '../../src/types/domain.js';
 import { silentLogger, testAccess } from '../helpers.js';
 
@@ -64,6 +68,37 @@ class ScriptedClient implements ResponsesClient {
 }
 
 describe('AgentRuntime', () => {
+  it('ends a run after one rich delivery and retains nested tasks and absolute times in plain history', async () => {
+    const sendRichMessage = vi.fn<TelegramRichGateway['sendRichMessage']>().mockResolvedValue(71);
+    const registry = new ToolRegistry().register(createSendRichMessageTool({} as Kysely<Database>,
+      { sendRichMessage, getChatMember: vi.fn() }));
+    const client = new ScriptedClient([response(toolCall('send_rich_message', 'deliver', {
+      blocks: [
+        { type: 'heading', size: 2, text: '📅 Анна, планы' },
+        { type: 'list', items: [{ text: [{ style: 'bold', text: 'A & B <план>' }], children: ['Взять ключ'] }] },
+        { type: 'details', summary: 'Начало', blocks: [
+          { type: 'paragraph', text: [{ style: 'date_time', at: '2026-09-05T10:30', format: 'r' }] },
+        ] },
+      ], mentionText: 'Анна', mentionTelegramUserId: null,
+    }))]);
+    const runtime = new AgentRuntime(client, registry, new ToolRuntime(registry, silentLogger, testAccess),
+      'gpt-6.1-sol', 4096, 2, silentLogger);
+    const group: AgentContext = { ...context, chatType: 'group', telegramChatId: -7, mentionRecipient: { id: 456, firstName: 'Анна' } };
+    await expect(runtime.run('Покажи планы', [], group)).resolves.toEqual({
+      terminalTool: 'send_rich_message', steps: 1,
+      transcript: '📅 Анна, планы\n• A & B <план>\n  • Взять ключ\nНачало\n05.09.2026 10:30',
+    });
+    expect(group.outgoingMessageId).toBe(71);
+    expect(sendRichMessage).toHaveBeenCalledExactlyOnceWith(-7, expect.objectContaining({ blocks: [
+      { type: 'heading', size: 2, text: ['📅 ', { type: 'text_mention', text: 'Анна',
+        user: { id: 456, first_name: 'Анна', is_bot: false } }, ', планы'] },
+      expect.objectContaining({ type: 'list' }),
+      { type: 'details', summary: 'Начало', blocks: [{ type: 'paragraph', text: [
+        { type: 'date_time', unix_time: Date.UTC(2026, 8, 5, 7, 30) / 1000, date_time_format: 'r', text: '05.09.2026 10:30' },
+      ] }] },
+    ] }), {});
+  });
+
   it('compares first steps across messages in the same thread without logging response IDs or diagnostic payloads', async () => {
     const lines: string[] = [];
     const logger = pino({}, { write(line) { lines.push(line); } });

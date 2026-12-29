@@ -459,7 +459,7 @@ describeWithMysql('MySQL application actions', () => {
         return { output: [{ type: 'function_call', name: call.name, call_id: 'test', arguments: JSON.stringify(call.args) }] } as Response;
       }) };
       const sendText = vi.fn(async () => 123);
-      const telegram = { sendText, editText: vi.fn(async () => undefined), clearButtons: vi.fn(async () => undefined),
+      const telegram = { sendText, sendRichMessage: vi.fn(), editText: vi.fn(async () => undefined), clearButtons: vi.fn(async () => undefined),
         getChatMember: vi.fn(async () => ({ status: 'member' as const, user: { id: unique, is_bot: false, first_name: 'Owner' } })) };
       const config = loadConfig({ NODE_ENV: 'test', TELEGRAM_OWNER_ID: String(user.telegramUserId), TELEGRAM_BOT_TOKEN: '123:token', OPENAI_API_KEY: 'test', MYSQL_PASSWORD: 'test' });
       const brain = createBrain(database, telegram, client, config, silentLogger, () => DateTime.fromJSDate(now));
@@ -473,6 +473,7 @@ describeWithMysql('MySQL application actions', () => {
         } });
       expect(result).toMatchObject({ claimed: 1, sent: 0, skipped: 1, failed: 0 });
       expect(sendText).not.toHaveBeenCalled();
+      expect(telegram.sendRichMessage).not.toHaveBeenCalled();
       const schedules = await scheduler.search(owner, { scheduleId: null, enabled: null, beforeId: null, limit: null });
       expect(schedules.schedules).toHaveLength(1);
       expect(schedules.schedules[0]).toMatchObject({ instruction: 'Недельный обзор', enabled: true });

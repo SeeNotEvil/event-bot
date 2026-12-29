@@ -98,7 +98,7 @@ export class BotBrain {
     const runElapsed = startTimer();
     const result = await this.runtime.run(message, history, context);
     const agentRunMs = runElapsed();
-    if (result.terminalTool === 'send_message') {
+    if (result.transcript !== null) {
       try {
         await this.access.requireAllowed(context.telegramUserId);
         await this.threads.append(context.threadId, context.userId,

@@ -5,6 +5,8 @@ import type { ToolRegistry } from './ToolRegistry.js';
 import { StaleAgentTask } from '../../application/StaleAgentTask.js';
 import { ChatMentionError, RecipientMembershipError } from '../../application/chats/chatMembers.js';
 import { AccessDeniedError, isLiveRequest, type AccessPolicy } from '../../application/access/BotAccess.js';
+import { RichMessageFormatError } from '../../telegram/richMessage.js';
+import { GrammyError } from 'grammy';
 
 export type ToolRuntimeSuccess = {
   ok: true;
@@ -86,10 +88,15 @@ export class ToolRuntime {
     } catch (error) {
       if (error instanceof AccessDeniedError) return this.failure('ACCESS_DENIED', 'Access denied.', false);
       if (error instanceof StaleAgentTask || error instanceof RecipientMembershipError) throw error;
+      if (error instanceof RichMessageFormatError) return this.failure('INVALID_ARGUMENTS', error.message, true);
       if (error instanceof ChatMentionError) return this.failure('EXECUTION_FAILED', error.message, true);
+      if (error instanceof GrammyError && error.method === 'sendRichMessage' && [400, 404].includes(error.error_code)) {
+        return this.failure('EXECUTION_FAILED', 'Telegram отклонил Rich Message. Отправь те же сведения через send_message.', true);
+      }
       this.logger.error(
         {
-          error,
+          // GrammyError.payload can contain the entire message.
+          error: error instanceof GrammyError ? { method: error.method, code: error.error_code } : error,
           toolName: name,
           userId: context.userId,
         },

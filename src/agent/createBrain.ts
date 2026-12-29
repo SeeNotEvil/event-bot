@@ -2,7 +2,7 @@ import type { Kysely } from 'kysely';
 import type { Logger } from 'pino';
 import type { AppConfig } from '../config/config.js';
 import type { Database } from '../db/types.js';
-import type { TelegramGateway, TelegramMembershipGateway } from '../telegram/TelegramAdapter.js';
+import type { TelegramGateway, TelegramMembershipGateway, TelegramRichGateway } from '../telegram/TelegramAdapter.js';
 import { AgentRuntime, type ResponsesClient } from './AgentRuntime.js';
 import { BotBrain, type Clock } from './BotBrain.js';
 import { MysqlThreadMemory } from '../application/memory/MysqlThreadMemory.js';
@@ -28,13 +28,13 @@ import { createCreateNotificationTool } from './tools/createNotification.tool.js
 import { createSearchNotificationsTool } from './tools/searchNotifications.tool.js';
 import { createDeleteNotificationTool } from './tools/deleteNotification.tool.js';
 import { createSaveUserPreferencesTool } from './tools/saveUserPreferences.tool.js';
-import { createSendMessageTool } from './tools/sendMessage.tool.js';
+import { createSendMessageTool, createSendRichMessageTool } from './tools/sendMessage.tool.js';
 import { createSkipReplyTool } from './tools/skipReply.tool.js';
 import { createSearchChatMembersTool, createSetReminderRecipientTool } from './tools/reminderRecipient.tools.js';
 import { createReadEventTool, createReadTaskListTool, createReadChatMessagesTool,
   createConfigureNotificationsTool, createRecordReadinessTool } from './tools/workflow.tools.js';
 
-export function createBrain(database: Kysely<Database>, telegram: TelegramGateway & TelegramMembershipGateway, client: ResponsesClient, config: AppConfig, logger: Logger, clock?: Clock) {
+export function createBrain(database: Kysely<Database>, telegram: TelegramGateway & TelegramRichGateway & TelegramMembershipGateway, client: ResponsesClient, config: AppConfig, logger: Logger, clock?: Clock) {
   const access = new BotAccess(database, config.telegram.ownerId);
   const threads = new MysqlThreadMemory(database, access);
   const memories = new MysqlMemoryStore(database, access);
@@ -50,7 +50,8 @@ export function createBrain(database: Kysely<Database>, telegram: TelegramGatewa
     .register(createCreateNotificationTool(database)).register(createSearchNotificationsTool(database))
     .register(createDeleteNotificationTool(database)).register(createConfigureNotificationsTool(database))
     .register(createRecordReadinessTool(database)).register(createSaveUserPreferencesTool(database))
-    .register(createSendMessageTool(database, telegram, access)).register(createSkipReplyTool());
+    .register(createSendMessageTool(database, telegram, access)).register(createSendRichMessageTool(database, telegram, access))
+    .register(createSkipReplyTool());
   for (const tool of [...createMoodTools(database), ...createNoteTools(database), ...createSchedulerTools(database), ...createAccessTools(access)]) registry.register(tool as AnyTool);
   const runtime = new AgentRuntime(client, registry, new ToolRuntime(registry, logger, access),
     config.openai.model, config.openai.maxOutputTokens, config.maxAgentSteps, logger, config.openai.cacheDiagnostics);
