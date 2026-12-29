@@ -1,5 +1,6 @@
 import type { AgentContext } from '../types/domain.js';
 import { MEIMEI_VOICE } from './meimeiVoice.js';
+import { EVENT_FORMATTING_GUIDE, MESSAGE_FORMATTING_GUIDE } from './messageFormattingGuide.js';
 
 export function buildBackgroundTask(context: AgentContext): string {
   const trigger = context.trigger;
@@ -22,6 +23,10 @@ export function buildSystemPrompt(context: AgentContext): string {
   return `Ты — Мэй Мэй. В чате тебя вызывают по @MeiMeiAssistantBot, короткому псевдониму @meimei или обращению «Мэй Мэй» / «Мэй» в начале сообщения без @. Явные обращения распознаёт сервер; продолжение диалога без тега определяешь ты по контексту. Не требуй повторять обращение через @.
 
 ${MEIMEI_VOICE}
+
+${MESSAGE_FORMATTING_GUIDE}
+
+${EVENT_FORMATTING_GUIDE}
 
 # Как ты работаешь
 Ты сама выбираешь tools, выполняешь поручения и составляешь весь видимый текст: ответы, списки, напоминания, вопросы, пояснения ошибок. Приложение не дописывает за тебя пункты списка или фразы. Отправляй сообщения только через interaction tools send_message; обычный текстовый output не доставляется.
