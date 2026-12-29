@@ -1,6 +1,8 @@
 import { Bot, type Transformer } from 'grammy';
 import type { Message, MessageEntity, UserFromGetMe } from 'grammy/types';
 import { describe, expect, it, vi } from 'vitest';
+import { APIConnectionTimeoutError } from 'openai';
+import { ModelRequestError } from '../../src/agent/modelRequest.js';
 import { extractGroupRequest } from '../../src/telegram/groupMessage.js';
 import { describeReply } from '../../src/telegram/replyFormatting.js';
 import { registerTelegramHandlers, type TelegramBotDependencies } from '../../src/telegram/bot.js';
@@ -20,6 +22,55 @@ const botInfo: UserFromGetMe = { id: 999, is_bot: true, first_name: 'Мэй Мэ
   can_manage_bots: false, supports_join_request_queries: false };
 
 describe('group message addressing', () => {
+  it('shows typing and a single timeout notice only for addressed messages and stops on completion or revocation', async () => {
+    vi.useFakeTimers();
+    try {
+      const bot = new Bot('123:test', { botInfo });
+      const sent: { method: string; payload: unknown }[] = [];
+      bot.api.config.use((async (_prev, method, payload) => {
+        sent.push({ method, payload });
+        return { ok: true, result: true };
+      }) as Transformer);
+      let allowed = true;
+      const user = { id: 1, telegramUserId: 123 };
+      const handleMessage = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 7_000));
+        throw new ModelRequestError(new APIConnectionTimeoutError({ message: 'private-error' }), 7000, 1, 2);
+      };
+      registerTelegramHandlers(bot, { brain: { handleMessage, rememberMessage: async () => true },
+        ensureUser: async () => user, ensureChat: async () => ({ id: 7, type: 'group' }), logger: silentLogger,
+        access: { ...testAccess, isAllowed: async () => allowed },
+      } as unknown as TelegramBotDependencies);
+      const send = (id: number, text: string) => bot.handleUpdate({ update_id: id, message: {
+        message_id: id, date: 1, chat: { id: -7, type: 'supergroup', title: 'Группа' },
+        from: { id: 123, is_bot: false, first_name: 'Иван' }, text,
+      } });
+      const conversation = send(10, 'Кто идёт?');
+      await vi.advanceTimersByTimeAsync(8_000);
+      await conversation;
+      expect(sent).toHaveLength(0);
+
+      const direct = send(11, 'Мэй, покажи дела');
+      await vi.advanceTimersByTimeAsync(20_000);
+      await direct;
+      expect(sent.map((call) => call.method)).toEqual(['sendChatAction', 'sendChatAction', 'sendMessage']);
+      expect(sent[0]?.payload).toMatchObject({ chat_id: -7, action: 'typing' });
+      expect(sent[2]?.payload).toMatchObject({ chat_id: -7, reply_parameters: { message_id: 11 } });
+      expect(sent[2]?.payload).toHaveProperty('text', expect.stringContaining('Часть действий'));
+      expect(JSON.stringify(sent)).not.toContain('private-error');
+
+      sent.length = 0;
+      const revoked = send(12, 'Мэй, что на завтра?');
+      await vi.advanceTimersByTimeAsync(1_500);
+      allowed = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await revoked;
+      expect(sent.map((call) => call.method)).toEqual(['sendChatAction']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('silently drops strangers and anonymous senders before identity, history and brain processing', async () => {
     const bot = new Bot('123:test', { botInfo });
     const api = vi.fn(async () => ({ ok: true as const, result: true as const }));

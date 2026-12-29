@@ -6,6 +6,7 @@ import type { EnsureChatInput } from '../application/chats/ensureChat.js';
 import type { EnsureUserInput } from '../application/users/ensureUser.js';
 import { enqueueReadinessAnswer } from '../application/notifications/readiness.js';
 import type { BotBrain } from '../agent/BotBrain.js';
+import { ModelRequestError } from '../agent/modelRequest.js';
 import type { Chat, User } from '../types/domain.js';
 import { extractGroupRequest } from './groupMessage.js';
 import { describeReply } from './replyFormatting.js';
@@ -20,6 +21,37 @@ export type TelegramBotDependencies = {
   telegram: TelegramGateway; defaultTimezone: string; logger: Logger; queue?: KeyedSerialQueue;
   access: Pick<BotAccess, 'isAllowed' | 'isOwner' | 'requireAllowed'>;
 };
+
+function startTyping(context: Context, access: TelegramBotDependencies['access']) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  // Let fast replies finish without a Telegram request. Typing expires after five seconds.
+  let timer = setTimeout(() => void refresh(), 800).unref();
+  async function refresh() {
+    try {
+      if (!context.from || !await access.isAllowed(context.from.id) || signal.aborted) return;
+      // grammY declares its older AbortSignal polyfill but accepts the native signal at runtime.
+      await context.replyWithChatAction('typing', {}, signal as Parameters<Context['replyWithChatAction']>[2]);
+      if (!signal.aborted) timer = setTimeout(() => void refresh(), 4_000).unref();
+    } catch {
+      // Cancellation, rate limits and chat action failures must never interrupt the answer.
+    }
+  }
+  return () => {
+    clearTimeout(timer);
+    controller.abort();
+  };
+}
+
+function failureNotice(error: unknown) {
+  const reason = error instanceof ModelRequestError ? error.metrics.reason : undefined;
+  const message = reason === 'timeout' ? 'Не успела ответить вовремя.'
+    : reason === 'rate_limit' ? 'Сейчас слишком много запросов.' : 'Не смогла подготовить ответ.';
+  // A later model step can fail after tools have already committed changes.
+  return error instanceof ModelRequestError && error.step === 1
+    ? message + ' Попробуй ещё раз чуть позже.'
+    : message + ' Часть действий могла выполниться. Перед повтором проверь результат.';
+}
 
 export function registerTelegramHandlers(bot: Bot, dependencies: TelegramBotDependencies): void {
   const queue = dependencies.queue ?? new KeyedSerialQueue();
@@ -52,7 +84,14 @@ export function registerTelegramHandlers(bot: Bot, dependencies: TelegramBotDepe
     const isPrivate = context.chat.type === 'private';
     const text = context.message.text ?? context.message.caption;
     if (!text && !isPrivate) return;
+    const request = isPrivate || !text ? text : extractGroupRequest({ text,
+      entities: context.message.entities ?? context.message.caption_entities ?? [],
+      replyToBot: context.message.reply_to_message?.from?.id === context.me.id,
+      botUsername: context.me.username,
+    });
+    const addressed = isPrivate || request !== null;
     await queue.run(`chat:${chatId}`, async () => {
+      let stopTyping: (() => void) | undefined;
       try {
         await dependencies.access.requireAllowed(context.from.id);
         const { user, chat } = await identify(context);
@@ -61,20 +100,15 @@ export function registerTelegramHandlers(bot: Bot, dependencies: TelegramBotDepe
           && (reply.from.id === context.me.id || (!reply.from.is_bot && await dependencies.access.isAllowed(reply.from.id))));
         const metadata = { messageId: context.message.message_id,
           replyToMessageId: replyAllowed ? reply?.message_id : undefined };
+        if (text && !await dependencies.brain.rememberMessage(text, user, chat, metadata)) return;
+        if (addressed) stopTyping = startTyping(context, dependencies.access);
         if (!text) {
           await dependencies.brain.handleMessage(JSON.stringify({ received: 'non_text_message' }), user, chat,
             chatId, context.chat.type, { ...metadata, serviceReason: 'Only text input is currently supported. Explain this to the user.' });
           return;
         }
-        const inserted = await dependencies.brain.rememberMessage(text, user, chat, metadata);
-        if (!inserted) return;
-        const request = isPrivate ? text : extractGroupRequest({ text,
-          entities: context.message.entities ?? context.message.caption_entities ?? [],
-          replyToBot: context.message.reply_to_message?.from?.id === context.me.id,
-          botUsername: context.me.username,
-        });
         const groupMessage = isPrivate ? undefined : {
-          directlyAddressed: request !== null,
+          directlyAddressed: addressed,
         };
         const replyTo = reply && replyAllowed ? {
           messageId: reply.message_id,
@@ -103,7 +137,21 @@ export function registerTelegramHandlers(bot: Bot, dependencies: TelegramBotDepe
               && !reply.from.is_bot && !reply.sender_chat ? reply.from.id : null });
       } catch (error) {
         if (error instanceof AccessDeniedError) return;
-        dependencies.logger.error({ error, telegramChatId: chatId }, 'Telegram message processing failed');
+        // AgentRuntime already logged the model failure without the original request or response body.
+        if (!(error instanceof ModelRequestError)) {
+          dependencies.logger.error({ errorType: error instanceof Error ? error.constructor.name : 'unknown',
+            telegramChatId: chatId }, 'Telegram message processing failed');
+        }
+        if (!addressed) return;
+        try {
+          if (!await dependencies.access.isAllowed(context.from.id)) return;
+          await context.reply(failureNotice(error), { reply_parameters: { message_id: context.message.message_id } });
+        } catch (noticeError) {
+          dependencies.logger.warn({ telegramChatId: chatId,
+            errorType: noticeError instanceof Error ? noticeError.constructor.name : 'unknown' }, 'Telegram failure notice unavailable');
+        }
+      } finally {
+        stopTyping?.();
       }
     });
   });
