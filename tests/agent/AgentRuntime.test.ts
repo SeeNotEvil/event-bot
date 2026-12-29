@@ -73,13 +73,13 @@ describe('AgentRuntime', () => {
       {
         ...response(toolCall('skip_reply', 'second', {})),
         usage: {
-          input_tokens: 120, input_tokens_details: { cached_tokens: 40, cache_write_tokens: 0 },
+          input_tokens: 120, input_tokens_details: { cached_tokens: 40, cache_write_tokens: 65 },
           output_tokens: 9, output_tokens_details: { reasoning_tokens: 2 }, total_tokens: 129,
         },
       },
     ]);
     const runtime = new AgentRuntime(client, registry, new ToolRuntime(registry, logger, testAccess),
-      'gpt-5.4-mini', 16_384, 2, logger);
+      'gpt-6.1-sol', 16_384, 2, logger);
     const empty = { memories: [], nextBeforeId: null };
     const summary = 'private-summary';
     await runtime.run('private-request', [{ role: 'user', content: 'private-history' }], {
@@ -92,6 +92,7 @@ describe('AgentRuntime', () => {
     expect(lines.join('')).not.toContain('private-');
     const [first, second] = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(first).not.toHaveProperty('inputTokens');
+    expect(first).not.toHaveProperty('cacheWriteTokens');
     expect(first?.toolOk).toBe(false);
     for (const step of [first, second]) {
       expect(step?.openaiMs).toBeGreaterThanOrEqual(0);
@@ -99,7 +100,7 @@ describe('AgentRuntime', () => {
     }
     expect(second).toMatchObject({
       step: 2, toolOk: true, threadId: context.threadId, historyCount: 1, summaryChars: summary.length,
-      inputTokens: 120, cachedTokens: 40, outputTokens: 9, reasoningTokens: 2, totalTokens: 129,
+      inputTokens: 120, cachedTokens: 40, cacheWriteTokens: 65, outputTokens: 9, reasoningTokens: 2, totalTokens: 129,
     });
   });
 

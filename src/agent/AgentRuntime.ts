@@ -7,7 +7,7 @@ import type {
 import type { Logger } from 'pino';
 import { startTimer } from '../logger.js';
 import type { AgentContext, ConversationMessage } from '../types/domain.js';
-import { buildBackgroundTask, buildSystemPrompt } from './systemPrompt.js';
+import { buildBackgroundTask, buildPromptContext, buildSystemPrompt, SYSTEM_INSTRUCTIONS } from './systemPrompt.js';
 import { tokenUsage } from './tokenUsage.js';
 import type { ToolRegistry } from './tools/ToolRegistry.js';
 import type { ToolRuntime, ToolRuntimeResult } from './tools/ToolRuntime.js';
@@ -47,6 +47,26 @@ export class AgentRuntime {
     private readonly logger: Logger,
   ) {}
 
+  private buildPrompt(
+    context: AgentContext,
+    input: ResponseInputItem[],
+  ): Pick<ResponseCreateParamsNonStreaming, 'instructions' | 'input' | 'prompt_cache_options'> {
+    if (this.model !== 'gpt-6.1-sol') return { instructions: buildSystemPrompt(context), input };
+
+    // Keep implicit caching for tool results alongside the explicit boundary for shared instructions.
+    return {
+      prompt_cache_options: { mode: 'implicit', ttl: '30m' },
+      input: [
+        {
+          type: 'message', role: 'developer',
+          content: [{ type: 'input_text', text: SYSTEM_INSTRUCTIONS, prompt_cache_breakpoint: { mode: 'explicit' } }],
+        },
+        { type: 'message', role: 'developer', content: buildPromptContext(context) },
+        ...input,
+      ],
+    };
+  }
+
   public async run(
     message: string,
     history: ConversationMessage[],
@@ -79,14 +99,13 @@ export class AgentRuntime {
         historyCount: history.length,
         summaryChars: context.memory?.summary?.length ?? 0,
       };
-      const instructions = buildSystemPrompt(context);
+      const prompt = this.buildPrompt(context, input);
       const modelElapsed = startTimer();
       let response: Response;
       try {
         response = await this.client.create({
           model: this.model,
-          instructions,
-          input,
+          ...prompt,
           tools,
           tool_choice: 'required',
           parallel_tool_calls: false,
