@@ -272,6 +272,49 @@ describe('ToolRegistry and ToolRuntime', () => {
     expect(editText).not.toHaveBeenCalled();
   });
 
+  it('keeps literal titles and positions Telegram formatting and the verified mention after an emoji', async () => {
+    const telegram = { sendText: vi.fn(async () => 42), getChatMember: vi.fn(), editText: vi.fn(), clearButtons: vi.fn() };
+    const registry = new ToolRegistry().register(createSendMessageTool({} as Kysely<Database>, telegram));
+    const runtime = new ToolRuntime(registry, silentLogger, testAccess);
+    const recipient = { id: 456, firstName: 'Анна' };
+    const group: AgentContext = { ...context, chatType: 'group', telegramChatId: -123, mentionRecipient: recipient };
+    const result = await runtime.execute('send_message', {
+      text: [
+        { style: 'bold', text: '📅 Сегодня' }, '\nАнна, ', { style: 'italic', text: '10:30' },
+        ' — A & B <план>', { style: 'expandable_blockquote', text: '\nПринести ключ' },
+      ],
+      mentionText: 'Анна', mentionTelegramUserId: null,
+    }, group);
+
+    const transcript = '📅 Сегодня\nАнна, 10:30 — A & B <план>\nПринести ключ';
+    expect(result).toMatchObject({ ok: true, terminal: true, transcript });
+    expect(telegram.sendText).toHaveBeenCalledExactlyOnceWith(-123, transcript, { entities: [
+      { type: 'bold', offset: 0, length: 10 },
+      { type: 'text_mention', offset: 11, length: 4, user: { id: 456, is_bot: false, first_name: 'Анна' } },
+      { type: 'italic', offset: 17, length: 5 },
+      { type: 'expandable_blockquote', offset: transcript.indexOf('Принести'), length: 13 },
+    ] });
+  });
+
+  it('rejects invalid formatting before sending and lets the agent correct the message', async () => {
+    const telegram = { sendText: vi.fn(), getChatMember: vi.fn(), editText: vi.fn(), clearButtons: vi.fn() };
+    const registry = new ToolRegistry().register(createSendMessageTool({} as Kysely<Database>, telegram));
+    const runtime = new ToolRuntime(registry, silentLogger, testAccess);
+    for (const text of [
+      ['a'.repeat(4095), { style: 'bold', text: 'ab' }],
+      ['См. ', { style: 'blockquote', text: 'цитата' }],
+      [{ style: 'text_mention', text: 'Анна' }],
+    ]) {
+      expect(await runtime.execute('send_message', { text, mentionText: null, mentionTelegramUserId: null }, context))
+        .toMatchObject({ ok: false, output: { error: { code: 'INVALID_ARGUMENTS', retryable: true } } });
+    }
+    const group: AgentContext = { ...context, chatType: 'group', mentionRecipient: { id: 456, firstName: 'Анна' } };
+    expect(await runtime.execute('send_message', {
+      text: [{ style: 'code', text: 'Анна' }, ', привет!'], mentionText: 'Анна', mentionTelegramUserId: null,
+    }, group)).toMatchObject({ ok: false, output: { error: { retryable: true } } });
+    expect(telegram.sendText).not.toHaveBeenCalled();
+  });
+
   it('mentions a searched group member without a username and refuses guessed or departed recipients', async () => {
     const person = { telegramUserId: 456, firstName: 'Анна', lastName: null, username: null };
     const search = vi.spyOn(chatMembers, 'searchChatMembers').mockResolvedValue({
